@@ -1,0 +1,25 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Runtime / user data
+config.json
+config.json.*
+app.log
+app.log.*
+scripts/
+ffmpeg/
+ffmpeg.new-*/
+ffmpeg.old-*/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

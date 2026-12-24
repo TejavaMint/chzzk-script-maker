@@ -1,0 +1,95 @@
+name: CI, Build & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Verify batch files are pure ASCII
+        run: |
+          uv run python -c "import glob; files = sorted(glob.glob('*.bat')); assert files; [None for p in files if all(b < 128 for b in open(p, 'rb').read()) or (_ for _ in ()).throw(AssertionError(f'Non-ASCII in {p}'))]; print('ASCII OK:', files)"
+
+      - name: Compile-check Python sources
+        run: uv run python -m compileall -q src settings.py chzzk_script_maker.py
+
+      - name: Run unit tests
+        run: uv run pytest -v
+
+      - name: Smoke-check CLI entrypoint
+        run: uv run python chzzk_script_maker.py --check-only
+
+  build-and-release:
+    name: Package Windows ZIP & Release
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Package Windows distribution ZIP
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME } else { 'v0.1.0' }
+          $stage = "staging\chzzk-script-maker"
+          $zipName = "chzzk-script-maker-$tag-windows.zip"
+          New-Item -ItemType Directory -Force -Path dist, $stage | Out-Null
+
+          foreach ($item in @("README.md", "LICENSE", "pyproject.toml", ".python-version", "install.bat", "settings.bat", "chzzk_script_maker.bat", "settings.py", "chzzk_script_maker.py")) {
+              Copy-Item -LiteralPath $item -Destination $stage -Force
+          }
+          Copy-Item -LiteralPath "src" -Destination "$stage\src" -Recurse -Force
+          Copy-Item -LiteralPath "tools" -Destination "$stage\tools" -Recurse -Force
+
+          Get-ChildItem -LiteralPath $stage -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
+          Get-ChildItem -LiteralPath $stage -Recurse -File -Filter "*.pyc" | Remove-Item -Force
+
+          Compress-Archive -Path "$stage" -DestinationPath "dist\$zipName" -Force
+          "ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Get-ChildItem dist | Select-Object Name, Length
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: dist/${{ env.ZIP_NAME }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "CHZZK Script Maker ${{ env.RELEASE_TAG }}"
+          generate_release_notes: true
+          files: dist/${{ env.ZIP_NAME }}
