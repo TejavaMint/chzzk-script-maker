@@ -46,6 +46,8 @@ jobs:
         run: uv run pytest -v
 
       - name: Smoke-check CLI entrypoint
+        env:
+          PYTHONUTF8: "1"
         run: uv run python chzzk_script_maker.py --check-only
 
   build-and-release:
