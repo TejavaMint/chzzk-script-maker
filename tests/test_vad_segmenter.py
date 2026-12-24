@@ -84,3 +84,33 @@ def test_flush_emits_pending_speech():
     assert flushed is not None
     assert flushed.duration_sec > 0.2
     assert seg.in_speech is False
+
+
+def test_nonspeech_audio_and_silence_markers():
+    cfg = VadConfig(
+        threshold=0.5,
+        min_silence_ms=700,
+        min_speech_ms=100,
+        audio_marker_min_sec=1.0,
+        silence_rms_threshold=0.01,
+    )
+    seg = SileroStreamSegmenter(cfg)
+    seg.vad_model.predict = lambda _chunk, sr=SAMPLE_RATE: 0.05
+
+    now = datetime(2026, 12, 24, 16, 2, 0)
+    # 40 windows = 1.28s of loud non-speech audio (BGM/singing)
+    bgm = (np.full(VAD_WINDOW_SAMPLES * 40, 0.05, dtype=np.float32) * 32767).astype(np.int16)
+    assert seg.process_pcm_int16(bgm.tobytes(), now) == []
+    assert seg.flush(now) is None
+    markers = seg.drain_audio_markers()
+    assert len(markers) == 1
+    assert markers[0].kind == "non_speech_audio"
+    assert markers[0].duration_sec >= 1.0
+
+    # Silence span
+    silent = np.zeros(VAD_WINDOW_SAMPLES * 40, dtype=np.int16)
+    seg.process_pcm_int16(silent.tobytes(), now + timedelta(seconds=10))
+    seg.flush(now + timedelta(seconds=10))
+    markers2 = seg.drain_audio_markers()
+    assert len(markers2) == 1
+    assert markers2[0].kind == "silence"

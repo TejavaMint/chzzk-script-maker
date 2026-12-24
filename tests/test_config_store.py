@@ -4,6 +4,7 @@ from chzzk_script_maker.config_store import (
     ConfigStore,
     default_config,
     effective_save_audio,
+    effective_snapshots_enabled,
     normalize_config,
     resolve_output_dir,
     sanitize_cookie,
@@ -67,3 +68,11 @@ def test_sanitization_and_effective_save_audio(tmp_path: Path):
     assert effective_save_audio(cfg, {"save_audio": False}) is False
     cfg["save_audio"] = False
     assert effective_save_audio(cfg, {"save_audio": True}) is True
+
+    assert cfg["snapshots"]["enabled"] is False
+    assert cfg["chat"]["enabled"] is True
+    assert effective_snapshots_enabled(cfg, {"snapshots": None}) is False
+    assert effective_snapshots_enabled(cfg, {"snapshots": True}) is True
+    cfg["snapshots"]["enabled"] = True
+    assert effective_snapshots_enabled(cfg, {"snapshots": None}) is True
+    assert effective_snapshots_enabled(cfg, {"snapshots": False}) is False

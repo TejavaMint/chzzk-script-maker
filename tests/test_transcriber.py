@@ -44,9 +44,10 @@ def test_prompt_token_cache_skips_redundant_encoding():
     assert cached1 == cached2
     assert calls == first_calls
 
-    ctx.update_metadata(custom_prompt="신규힌트")
+    ctx.update_metadata(custom_prompt="신규힌트", tags=["발로란트", "승급전"])
     updated = engine.trim_context_to_budget(ctx, MAX_PROMPT_TOKENS)
     assert updated is not None and "신규힌트" in updated
+    assert "발로란트" in updated
     assert calls > first_calls
 
 

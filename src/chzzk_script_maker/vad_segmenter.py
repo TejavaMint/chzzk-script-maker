@@ -27,6 +27,8 @@ class VadConfig:
     max_speech_s: float = 20.0
     pre_roll_chunks: int = 10  # 320ms lead-in
     hard_split_search_chunks: int = 50  # ~1.6s search window for lowest-energy cut
+    audio_marker_min_sec: float = 25.0
+    silence_rms_threshold: float = 0.004
 
     @classmethod
     def from_dict(cls, data: Optional[dict]) -> "VadConfig":
@@ -39,7 +41,17 @@ class VadConfig:
             soft_split_s=float(data.get("soft_split_s", 12.0)),
             soft_silence_ms=int(data.get("soft_silence_ms", 250)),
             max_speech_s=float(data.get("max_speech_s", 20.0)),
+            audio_marker_min_sec=float(data.get("audio_marker_min_sec", 25.0)),
         )
+
+
+@dataclass
+class AudioMarker:
+    kind: str  # "silence" or "non_speech_audio"
+    start_wall_dt: datetime
+    end_wall_dt: datetime
+    duration_sec: float
+    avg_rms: float
 
 
 @dataclass
@@ -129,6 +141,42 @@ class SileroStreamSegmenter:
         self.active_speech_chunks: int = 0
         self.utterance_start_dt: Optional[datetime] = None
         self.last_window_end_dt: Optional[datetime] = None
+        self._pending_markers: List[AudioMarker] = []
+        self._ns_start_dt: Optional[datetime] = None
+        self._ns_windows: int = 0
+        self._ns_active_windows: int = 0
+        self._ns_rms_sum: float = 0.0
+
+    def drain_audio_markers(self) -> List[AudioMarker]:
+        markers = list(self._pending_markers)
+        self._pending_markers.clear()
+        return markers
+
+    def _reset_nonspeech_tracker(self) -> None:
+        self._ns_start_dt = None
+        self._ns_windows = 0
+        self._ns_active_windows = 0
+        self._ns_rms_sum = 0.0
+
+    def _emit_nonspeech_marker_if_needed(self, end_dt: datetime) -> None:
+        if self._ns_start_dt is None or self._ns_windows <= 0:
+            self._reset_nonspeech_tracker()
+            return
+        dur_s = (self._ns_windows * VAD_WINDOW_SAMPLES) / SAMPLE_RATE
+        if dur_s >= self.config.audio_marker_min_sec:
+            active_ratio = self._ns_active_windows / self._ns_windows
+            avg_rms = self._ns_rms_sum / self._ns_windows
+            kind = "non_speech_audio" if active_ratio >= 0.55 else "silence"
+            self._pending_markers.append(
+                AudioMarker(
+                    kind=kind,
+                    start_wall_dt=self._ns_start_dt,
+                    end_wall_dt=end_dt,
+                    duration_sec=round(dur_s, 2),
+                    avg_rms=round(avg_rms, 5),
+                )
+            )
+        self._reset_nonspeech_tracker()
 
     def process_pcm_int16(
         self,
@@ -178,6 +226,10 @@ class SileroStreamSegmenter:
             self.pre_roll.append(chunk)
             self.pre_roll_probs.append(speech_prob)
             if speech_prob >= start_th:
+                speech_lead_dt = window_end_dt - timedelta(
+                    milliseconds=len(self.pre_roll) * CHUNK_MS
+                )
+                self._emit_nonspeech_marker_if_needed(speech_lead_dt)
                 self.in_speech = True
                 self.utterance_id += 1
                 self.speech_chunks = list(self.pre_roll)
@@ -186,9 +238,15 @@ class SileroStreamSegmenter:
                 self.pre_roll_probs.clear()
                 self.silence_chunks = 0
                 self.active_speech_chunks = 1
-                self.utterance_start_dt = window_end_dt - timedelta(
-                    milliseconds=len(self.speech_chunks) * CHUNK_MS
-                )
+                self.utterance_start_dt = speech_lead_dt
+            else:
+                if self._ns_start_dt is None:
+                    self._ns_start_dt = window_end_dt - timedelta(milliseconds=CHUNK_MS)
+                rms = float(np.sqrt(np.mean(np.square(chunk))))
+                self._ns_windows += 1
+                self._ns_rms_sum += rms
+                if rms >= cfg.silence_rms_threshold:
+                    self._ns_active_windows += 1
             return None
 
         self.speech_chunks.append(chunk)
@@ -297,14 +355,14 @@ class SileroStreamSegmenter:
         return None
 
     def flush(self, end_dt: Optional[datetime] = None) -> Optional[SpeechSegment]:
-        """Emit any buffered speech when a stream closes, then reset state."""
+        """Emit any buffered speech or pending non-speech marker when a stream closes."""
         result: Optional[SpeechSegment] = None
+        utt_end = end_dt or self.last_window_end_dt or datetime.now()
         if self.in_speech and self.speech_chunks:
             active_speech_ms = self.active_speech_chunks * CHUNK_MS
             if active_speech_ms >= self.config.min_speech_ms:
                 chunks = self.speech_chunks
                 dur_s = (len(chunks) * VAD_WINDOW_SAMPLES) / SAMPLE_RATE
-                utt_end = end_dt or self.last_window_end_dt or datetime.now()
                 utt_start = self.utterance_start_dt or (utt_end - timedelta(seconds=dur_s))
                 segment = np.concatenate(chunks)
                 result = SpeechSegment(
@@ -314,5 +372,10 @@ class SileroStreamSegmenter:
                     end_wall_dt=utt_end,
                     duration_sec=round(dur_s, 3),
                 )
+        else:
+            self._emit_nonspeech_marker_if_needed(utt_end)
+        # Preserve pending markers across reset so callers can drain them right after flush()
+        saved_markers = list(self._pending_markers)
         self.reset()
+        self._pending_markers = saved_markers
         return result

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlencode, urlparse
@@ -24,6 +24,7 @@ USER_AGENT = (
 CHZZK_CHANNEL_SEARCH_URL = "https://api.chzzk.naver.com/service/v1/search/channels"
 CHZZK_CHANNEL_DETAIL_URL = "https://api.chzzk.naver.com/service/v1/channels/{channel_id}"
 CHZZK_LIVE_DETAIL_URL = "https://api.chzzk.naver.com/service/{ver}/channels/{channel_id}/live-detail"
+CHAT_ACCESS_TOKEN_URL = "https://comm-api.game.naver.com/nng_main/v1/chats/access-token"
 API_TIMEOUT_SECONDS = 10
 
 _SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
@@ -55,6 +56,9 @@ class LiveDetailResult:
     adult: bool = False
     membership_benefit_type: str = ""
     playback_json: Optional[Dict[str, Any]] = None
+    chat_channel_id: str = ""
+    tags: List[str] = field(default_factory=list)
+    concurrent_user_count: int = 0
     error: str = ""
 
 
@@ -273,6 +277,23 @@ def parse_live_detail_content(
     membership = str(content.get("membershipBenefitType") or "").strip().upper()
     live_id_raw = content.get("liveId")
     live_id = int(live_id_raw) if isinstance(live_id_raw, int) else None
+    chat_channel_id = CONTROL_CHARS_RE.sub("", str(content.get("chatChannelId") or "")).strip()
+
+    raw_tags = content.get("tags")
+    tags: List[str] = []
+    if isinstance(raw_tags, list):
+        for t in raw_tags:
+            cleaned_tag = CONTROL_CHARS_RE.sub("", str(t or "")).strip()
+            if cleaned_tag and cleaned_tag not in tags:
+                tags.append(cleaned_tag[:40])
+            if len(tags) >= 20:
+                break
+
+    viewers_raw = content.get("concurrentUserCount")
+    try:
+        concurrent_user_count = max(0, int(viewers_raw or 0))
+    except (TypeError, ValueError):
+        concurrent_user_count = 0
 
     playback_raw = content.get("livePlaybackJson")
     playback_json: Optional[Dict[str, Any]] = None
@@ -298,6 +319,9 @@ def parse_live_detail_content(
                 open_date=open_date,
                 adult=adult,
                 membership_benefit_type=membership,
+                chat_channel_id=chat_channel_id,
+                tags=tags,
+                concurrent_user_count=concurrent_user_count,
             )
         if membership == "MEMBER_ONLY" and playback_json is None:
             return LiveDetailResult(
@@ -310,6 +334,9 @@ def parse_live_detail_content(
                 open_date=open_date,
                 adult=adult,
                 membership_benefit_type=membership,
+                chat_channel_id=chat_channel_id,
+                tags=tags,
+                concurrent_user_count=concurrent_user_count,
             )
         if adult and playback_json is None:
             return LiveDetailResult(
@@ -322,6 +349,9 @@ def parse_live_detail_content(
                 open_date=open_date,
                 adult=adult,
                 membership_benefit_type=membership,
+                chat_channel_id=chat_channel_id,
+                tags=tags,
+                concurrent_user_count=concurrent_user_count,
             )
 
     return LiveDetailResult(
@@ -335,6 +365,9 @@ def parse_live_detail_content(
         adult=adult,
         membership_benefit_type=membership,
         playback_json=playback_json,
+        chat_channel_id=chat_channel_id,
+        tags=tags,
+        concurrent_user_count=concurrent_user_count,
     )
 
 
@@ -369,3 +402,30 @@ async def fetch_live_detail(
         return parse_live_detail_content(channel_id, content, cookies=cookies)
 
     return LiveDetailResult(status="ERROR", channel_id=channel_id, error=last_error or "live-detail failed")
+
+
+async def fetch_chat_access_token(
+    session: Any,
+    chat_channel_id: str,
+    cookies: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
+    """Fetch a read-only CHZZK chat access token for the given chatChannelId."""
+    cid = (chat_channel_id or "").strip()
+    if not cid:
+        return None
+    url = f"{CHAT_ACCESS_TOKEN_URL}?{urlencode({'channelId': cid, 'chatType': 'STREAMING'})}"
+    headers = build_chzzk_headers(cookies=cookies)
+    try:
+        async with session.get(url, headers=headers) as resp:
+            if resp.status != 200:
+                return None
+            payload = await resp.json(content_type=None)
+    except Exception:
+        return None
+    if not isinstance(payload, dict) or payload.get("code") != 200:
+        return None
+    content = payload.get("content")
+    if not isinstance(content, dict):
+        return None
+    token = str(content.get("accessToken") or "").strip()
+    return token or None

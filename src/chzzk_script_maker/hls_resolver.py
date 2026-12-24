@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin
+
+
+@dataclass
+class ResolvedHlsStreams:
+    audio_url: str
+    video_url: Optional[str] = None
 
 _ATTR_RE = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)')
 
@@ -101,17 +108,26 @@ def parse_master_m3u8(
     return audio_tracks, variants
 
 
-def select_audio_efficient_variant(master_text: str, master_url: str) -> str:
-    """Select audio-only rendition if present, else lowest-bandwidth variant with audio."""
+def select_streams_from_master(master_text: str, master_url: str) -> ResolvedHlsStreams:
+    """Resolve both audio-efficient URL and lowest-bandwidth video URL (for optional snapshots)."""
     audio_tracks, variants = parse_master_m3u8(master_text, master_url)
 
-    # 1. Prefer direct audio-only playlist if advertised
+    lowest_video_url: Optional[str] = None
+    if variants:
+        ranked_all = sorted(
+            variants,
+            key=lambda v: (v["bandwidth"] if v["bandwidth"] > 0 else 10**12),
+        )
+        lowest_video_url = str(ranked_all[0]["uri"])
+
     if audio_tracks:
         default_audio = [t for t in audio_tracks if t.get("default")]
         chosen = default_audio[0] if default_audio else audio_tracks[0]
-        return str(chosen["uri"])
+        return ResolvedHlsStreams(
+            audio_url=str(chosen["uri"]),
+            video_url=lowest_video_url or master_url,
+        )
 
-    # 2. Otherwise pick the lowest-bandwidth variant (keeps full AAC audio, minimal video traffic)
     if variants:
         with_audio_codec = [
             v
@@ -125,18 +141,26 @@ def select_audio_efficient_variant(master_text: str, master_url: str) -> str:
             pool,
             key=lambda v: (v["bandwidth"] if v["bandwidth"] > 0 else 10**12),
         )
-        return str(ranked[0]["uri"])
+        chosen_url = str(ranked[0]["uri"])
+        return ResolvedHlsStreams(
+            audio_url=chosen_url,
+            video_url=lowest_video_url or chosen_url,
+        )
 
-    # 3. Already a media playlist or fallback
-    return master_url
+    return ResolvedHlsStreams(audio_url=master_url, video_url=master_url)
 
 
-async def resolve_hls_stream_url(
+def select_audio_efficient_variant(master_text: str, master_url: str) -> str:
+    """Select audio-only rendition if present, else lowest-bandwidth variant with audio."""
+    return select_streams_from_master(master_text, master_url).audio_url
+
+
+async def resolve_hls_streams(
     session: Any,
     playback_json: Optional[Dict[str, Any]],
     headers: Dict[str, str],
-) -> Optional[str]:
-    """Resolve the best low-bandwidth HLS playlist URL for audio transcription."""
+) -> Optional[ResolvedHlsStreams]:
+    """Resolve both audio and low-bandwidth video HLS playlist URLs."""
     candidates = extract_hls_master_urls(playback_json)
     for master_url in candidates:
         try:
@@ -146,7 +170,19 @@ async def resolve_hls_stream_url(
                 body = await resp.text(encoding="utf-8", errors="ignore")
                 if "#EXTM3U" not in body:
                     continue
-                return select_audio_efficient_variant(body, master_url)
+                return select_streams_from_master(body, master_url)
         except Exception:
             continue
-    return candidates[0] if candidates else None
+    if candidates:
+        return ResolvedHlsStreams(audio_url=candidates[0], video_url=candidates[0])
+    return None
+
+
+async def resolve_hls_stream_url(
+    session: Any,
+    playback_json: Optional[Dict[str, Any]],
+    headers: Dict[str, str],
+) -> Optional[str]:
+    """Resolve the best low-bandwidth HLS playlist URL for audio transcription."""
+    resolved = await resolve_hls_streams(session, playback_json, headers)
+    return resolved.audio_url if resolved is not None else None

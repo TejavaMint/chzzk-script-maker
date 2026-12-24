@@ -49,7 +49,19 @@ def test_parse_live_detail_member_and_adult():
     assert res_adult.status == "ADULT_AUTH_REQUIRED"
 
     pb = json.dumps({"media": [{"mediaId": "HLS", "protocol": "HLS", "path": "https://cdn/master.m3u8"}]})
-    res_ok = parse_live_detail_content("ch1", {**base, "livePlaybackJson": pb})
+    res_ok = parse_live_detail_content(
+        "ch1",
+        {
+            **base,
+            "chatChannelId": "N123456",
+            "tags": ["발로란트", "합방"],
+            "concurrentUserCount": 1420,
+            "livePlaybackJson": pb,
+        },
+    )
     assert res_ok.status == "OPEN"
     assert res_ok.live_id == 999
+    assert res_ok.chat_channel_id == "N123456"
+    assert res_ok.tags == ["발로란트", "합방"]
+    assert res_ok.concurrent_user_count == 1420
     assert res_ok.playback_json is not None

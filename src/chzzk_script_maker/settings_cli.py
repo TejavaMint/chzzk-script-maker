@@ -83,6 +83,7 @@ def _add_channel_by_search(store: ConfigStore, cfg: Dict[str, Any]) -> None:
             "custom_prompt": "",
             "language": "",
             "save_audio": None,
+            "snapshots": None,
         }
     )
     saved = store.save(cfg)
@@ -115,6 +116,7 @@ def _add_channel_by_link(store: ConfigStore, cfg: Dict[str, Any]) -> None:
             "custom_prompt": "",
             "language": "",
             "save_audio": None,
+            "snapshots": None,
         }
     )
     saved = store.save(cfg)
@@ -133,11 +135,13 @@ def _list_channels(cfg: Dict[str, Any]) -> None:
         state = "활성" if ch.get("enabled", True) else "비활성"
         audio = ch.get("save_audio")
         audio_lbl = "기본" if audio is None else ("ON" if audio else "OFF")
+        snap = ch.get("snapshots")
+        snap_lbl = "기본" if snap is None else ("ON" if snap else "OFF")
         lang_lbl = ch.get("language") or "기본"
         hint = ch.get("custom_prompt") or "-"
         print(
             f"{idx:2d}. [{state}] {ch['name']} (ID: {ch['id']}) "
-            f"| 언어: {lang_lbl} | 오디오: {audio_lbl} | 힌트: {hint}"
+            f"| 언어: {lang_lbl} | 오디오: {audio_lbl} | 스냅샷: {snap_lbl} | 힌트: {hint}"
         )
 
 
@@ -152,11 +156,14 @@ def _edit_channel(store: ConfigStore, cfg: Dict[str, Any]) -> None:
     while True:
         audio = ch.get("save_audio")
         audio_lbl = "전역 설정 따름" if audio is None else ("ON" if audio else "OFF")
+        snap = ch.get("snapshots")
+        snap_lbl = "전역 설정 따름" if snap is None else ("ON" if snap else "OFF")
         print(f"\n=== 채널 설정: {ch['name']} ===")
         print(f"1. 활성화 토글 (현재: {'활성' if ch.get('enabled', True) else '비활성'})")
         print(f"2. 힌트 단어/프롬프트 설정 (현재: {ch.get('custom_prompt') or '없음'})")
         print(f"3. 언어 설정 (현재: {ch.get('language') or '전역 설정 따름'})")
         print(f"4. 오디오 보관 설정 (현재: {audio_lbl})")
+        print(f"5. 스냅샷 캡처 설정 (현재: {snap_lbl})")
         print("0. 뒤로")
         c = _prompt("선택: ")
         if c == "1":
@@ -174,6 +181,17 @@ def _edit_channel(store: ConfigStore, cfg: Dict[str, Any]) -> None:
                 ch["save_audio"] = True
             elif ac == "3":
                 ch["save_audio"] = False
+            else:
+                continue
+        elif c == "5":
+            print("1. 전역 설정 따름  2. 항상 캡처(ON)  3. 캡처 안 함(OFF)")
+            sc = _prompt("선택: ")
+            if sc == "1":
+                ch["snapshots"] = None
+            elif sc == "2":
+                ch["snapshots"] = True
+            elif sc == "3":
+                ch["snapshots"] = False
             else:
                 continue
         elif c == "0":
@@ -367,6 +385,103 @@ def _output_menu(store: ConfigStore, cfg: Dict[str, Any]) -> None:
         print("저장되었습니다.")
 
 
+def _timeline_menu(store: ConfigStore, cfg: Dict[str, Any]) -> None:
+    while True:
+        chat = cfg["chat"]
+        snap = cfg["snapshots"]
+        vad = cfg["vad"]
+        print("\n=== 4. 타임라인 보조 기록 설정 (LLM 연동 정확도 보완) ===")
+        print(f"1. 방제/카테고리/시청자 폴링 주기 (현재: {cfg['meta_poll_interval_sec']}초)")
+        print(f"2. VAD 무음/비음성 마커 최소 길이 (현재: {vad['audio_marker_min_sec']}초)")
+        print(f"3. 채팅 수집 ON/OFF (현재: {'ON' if chat['enabled'] else 'OFF'})")
+        print(f"4. 원본 chat.jsonl 보관 ON/OFF (현재: {'ON' if chat['save_raw_chat'] else 'OFF'})")
+        print(
+            f"5. 화력 급증 감지 (배수={chat['spike_multiplier']}x, 최소30초={chat['spike_min_msgs_30s']}건, "
+            f"분당핵심={chat['max_digest_chats_per_min']}줄)"
+        )
+        print(
+            f"6. [3단계 옵션] 360p 스냅샷 전역 ON/OFF (현재: {'ON' if snap['enabled'] else 'OFF'})"
+        )
+        print(
+            f"7. 스냅샷 세부 설정 (주기={snap['interval_minutes']}분, "
+            f"메타변경={'ON' if snap['on_meta_change'] else 'OFF'}, "
+            f"화력급증={'ON' if snap['on_chat_spike'] else 'OFF'}, "
+            f"쿨다운={snap['cooldown_sec']}초)"
+        )
+        print("0. 뒤로")
+        c = _prompt("선택: ")
+        if c == "1":
+            cfg["meta_poll_interval_sec"] = clamp_int(
+                _prompt("메타 폴링 주기(초, 15~300): "),
+                cfg["meta_poll_interval_sec"],
+                15,
+                300,
+            )
+        elif c == "2":
+            vad["audio_marker_min_sec"] = clamp_float(
+                _prompt("무음/비음성 마커 최소 길이(초, 10~300): "),
+                vad["audio_marker_min_sec"],
+                10.0,
+                300.0,
+            )
+        elif c == "3":
+            chat["enabled"] = not bool(chat.get("enabled", True))
+        elif c == "4":
+            chat["save_raw_chat"] = not bool(chat.get("save_raw_chat", True))
+        elif c == "5":
+            chat["spike_multiplier"] = clamp_float(
+                _prompt(f"화력 급증 배수 (1.5~10.0, 현재 {chat['spike_multiplier']}): "),
+                chat["spike_multiplier"],
+                1.5,
+                10.0,
+            )
+            chat["spike_min_msgs_30s"] = clamp_int(
+                _prompt(f"30초 최소 채팅 수 (5~500, 현재 {chat['spike_min_msgs_30s']}): "),
+                chat["spike_min_msgs_30s"],
+                5,
+                500,
+            )
+            chat["max_digest_chats_per_min"] = clamp_int(
+                _prompt(f"digest.md 분당 핵심 채팅 수 (0~20, 현재 {chat['max_digest_chats_per_min']}): "),
+                chat["max_digest_chats_per_min"],
+                0,
+                20,
+            )
+        elif c == "6":
+            snap["enabled"] = not bool(snap.get("enabled", False))
+        elif c == "7":
+            snap["interval_minutes"] = clamp_int(
+                _prompt(f"정기 캡처 주기(분, 0=끔, 현재 {snap['interval_minutes']}): "),
+                snap["interval_minutes"],
+                0,
+                120,
+            )
+            mc = _prompt("카테고리/방제 변경 시 캡처? (1=ON, 2=OFF, Enter=유지): ")
+            if mc == "1":
+                snap["on_meta_change"] = True
+            elif mc == "2":
+                snap["on_meta_change"] = False
+            sp = _prompt("채팅 화력 급증 시 캡처? (1=ON, 2=OFF, Enter=유지): ")
+            if sp == "1":
+                snap["on_chat_spike"] = True
+            elif sp == "2":
+                snap["on_chat_spike"] = False
+            snap["cooldown_sec"] = clamp_int(
+                _prompt(f"스냅샷 쿨다운(초, 10~300, 현재 {snap['cooldown_sec']}): "),
+                snap["cooldown_sec"],
+                10,
+                300,
+            )
+        elif c == "0":
+            break
+        else:
+            continue
+        saved = store.save(cfg)
+        cfg.clear()
+        cfg.update(saved)
+        print("저장되었습니다.")
+
+
 def _auth_menu(store: ConfigStore, cfg: Dict[str, Any]) -> None:
     while True:
         status = "설정됨" if has_auth_cookies(cfg.get("cookies")) else "미설정"
@@ -430,16 +545,20 @@ def main(config_path: Optional[Path] = None) -> int:
     while True:
         cookie_state = "설정됨" if has_auth_cookies(cfg.get("cookies")) else "미설정"
         print("\n===========================================")
-        print("  CHZZK Script Maker 설정 메뉴")
+        print("  CHZZK Script Maker v0.2.0 설정 메뉴")
         print("===========================================")
         print(f"등록 채널: {len(cfg['channels'])}개 | 모델: {cfg['whisper']['model']}")
-        print(f"출력 폴더: {cfg['output_dir']} | 쿠키: {cookie_state}")
+        print(
+            f"출력 폴더: {cfg['output_dir']} | 채팅: {'ON' if cfg['chat']['enabled'] else 'OFF'} "
+            f"| 스냅샷: {'ON' if cfg['snapshots']['enabled'] else 'OFF'} | 쿠키: {cookie_state}"
+        )
         print("-------------------------------------------")
         print("1. 채널 관리 (검색 / 링크 추가 / 설정 / 삭제)")
         print("2. 음성 인식 (Whisper / VAD) 설정")
         print("3. 저장 및 출력 설정 (.txt / .srt / 오디오 보관)")
-        print("4. 네이버 로그인 쿠키 설정")
-        print("5. 지금 바로 자동 자막 생성 시작")
+        print("4. 타임라인 보조 기록 설정 (메타폴링 · 채팅/화력 · 스냅샷)")
+        print("5. 네이버 로그인 쿠키 설정")
+        print("6. 지금 바로 자동 자막 생성 시작")
         print("0. 종료")
         choice = _prompt("선택: ")
         if choice == "1":
@@ -449,8 +568,10 @@ def main(config_path: Optional[Path] = None) -> int:
         elif choice == "3":
             _output_menu(store, cfg)
         elif choice == "4":
-            _auth_menu(store, cfg)
+            _timeline_menu(store, cfg)
         elif choice == "5":
+            _auth_menu(store, cfg)
+        elif choice == "6":
             from chzzk_script_maker.monitor import main as monitor_main
 
             return monitor_main(["--config", str(store.path)])

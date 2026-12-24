@@ -46,6 +46,7 @@ def default_config() -> Dict[str, Any]:
     return {
         "channels": [],
         "poll_interval_sec": 30,
+        "meta_poll_interval_sec": 60,
         "output_dir": "scripts",
         "output_formats": ["txt", "srt"],
         "save_audio": False,
@@ -66,6 +67,22 @@ def default_config() -> Dict[str, Any]:
             "soft_split_s": 12.0,
             "soft_silence_ms": 250,
             "max_speech_s": 20.0,
+            "audio_marker_min_sec": 25.0,
+        },
+        "chat": {
+            "enabled": True,
+            "save_raw_chat": True,
+            "spike_multiplier": 2.8,
+            "spike_min_msgs_30s": 25,
+            "max_digest_chats_per_min": 3,
+        },
+        "snapshots": {
+            "enabled": False,
+            "interval_minutes": 10,
+            "on_meta_change": True,
+            "on_chat_spike": True,
+            "cooldown_sec": 30,
+            "max_per_broadcast": 200,
         },
         "cookies": {"NID_AUT": "", "NID_SES": ""},
         "log_enabled": True,
@@ -141,6 +158,11 @@ def normalize_channel(item: Any) -> Optional[Dict[str, Any]]:
         save_audio: Optional[bool] = None
     else:
         save_audio = bool(save_audio_raw)
+    snapshots_raw = item.get("snapshots")
+    if snapshots_raw is None:
+        snapshots: Optional[bool] = None
+    else:
+        snapshots = bool(snapshots_raw)
     return {
         "id": channel_id,
         "name": name[:80],
@@ -148,6 +170,7 @@ def normalize_channel(item: Any) -> Optional[Dict[str, Any]]:
         "custom_prompt": custom_prompt,
         "language": language,
         "save_audio": save_audio,
+        "snapshots": snapshots,
     }
 
 
@@ -169,6 +192,7 @@ def normalize_config(raw: Any) -> Dict[str, Any]:
     cfg["channels"] = channels
 
     cfg["poll_interval_sec"] = clamp_int(raw.get("poll_interval_sec"), 30, 5, 3600)
+    cfg["meta_poll_interval_sec"] = clamp_int(raw.get("meta_poll_interval_sec"), 60, 15, 300)
 
     out_dir = CONTROL_CHARS_RE.sub("", str(raw.get("output_dir") or "scripts")).strip()
     cfg["output_dir"] = out_dir or "scripts"
@@ -207,6 +231,30 @@ def normalize_config(raw: Any) -> Dict[str, Any]:
         raw_v.get("soft_split_s"), 12.0, 4.0, min(25.0, v_def["max_speech_s"])
     )
     v_def["soft_silence_ms"] = clamp_int(raw_v.get("soft_silence_ms"), 250, 100, 1000)
+    v_def["audio_marker_min_sec"] = clamp_float(
+        raw_v.get("audio_marker_min_sec"), 25.0, 10.0, 300.0
+    )
+
+    # Chat settings (Tier 2)
+    raw_chat = raw.get("chat") if isinstance(raw.get("chat"), dict) else {}
+    c_def = cfg["chat"]
+    c_def["enabled"] = bool(raw_chat.get("enabled", True))
+    c_def["save_raw_chat"] = bool(raw_chat.get("save_raw_chat", True))
+    c_def["spike_multiplier"] = clamp_float(raw_chat.get("spike_multiplier"), 2.8, 1.5, 10.0)
+    c_def["spike_min_msgs_30s"] = clamp_int(raw_chat.get("spike_min_msgs_30s"), 25, 5, 500)
+    c_def["max_digest_chats_per_min"] = clamp_int(
+        raw_chat.get("max_digest_chats_per_min"), 3, 0, 20
+    )
+
+    # Snapshot settings (Tier 3, default OFF)
+    raw_snap = raw.get("snapshots") if isinstance(raw.get("snapshots"), dict) else {}
+    s_def = cfg["snapshots"]
+    s_def["enabled"] = bool(raw_snap.get("enabled", False))
+    s_def["interval_minutes"] = clamp_int(raw_snap.get("interval_minutes"), 10, 0, 120)
+    s_def["on_meta_change"] = bool(raw_snap.get("on_meta_change", True))
+    s_def["on_chat_spike"] = bool(raw_snap.get("on_chat_spike", True))
+    s_def["cooldown_sec"] = clamp_int(raw_snap.get("cooldown_sec"), 30, 10, 300)
+    s_def["max_per_broadcast"] = clamp_int(raw_snap.get("max_per_broadcast"), 200, 10, 1000)
 
     # Cookies
     raw_c = raw.get("cookies") if isinstance(raw.get("cookies"), dict) else {}
@@ -229,6 +277,14 @@ def effective_save_audio(cfg: Dict[str, Any], channel: Dict[str, Any]) -> bool:
     override = channel.get("save_audio")
     if override is None:
         return bool(cfg.get("save_audio", False))
+    return bool(override)
+
+
+def effective_snapshots_enabled(cfg: Dict[str, Any], channel: Dict[str, Any]) -> bool:
+    override = channel.get("snapshots")
+    if override is None:
+        snap_cfg = cfg.get("snapshots")
+        return bool(snap_cfg.get("enabled", False)) if isinstance(snap_cfg, dict) else False
     return bool(override)
 
 

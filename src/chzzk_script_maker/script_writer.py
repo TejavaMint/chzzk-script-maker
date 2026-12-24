@@ -1,7 +1,8 @@
-"""Broadcast subtitle script writer (.txt + .srt) with resume & SRT cue continuity."""
+"""Broadcast folder writer (.txt, .srt, events.jsonl, chat.jsonl) with resume & SRT continuity."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
@@ -11,6 +12,9 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from chzzk_script_maker.config_store import normalize_output_formats, sanitize_filename_part
 
+_BROADCAST_DIR_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2}) (\d{2})[\u2236:](\d{2})[\u2236:](\d{2}), (.*)$"
+)
 _BROADCAST_FILE_RE = re.compile(
     r"^(\d{4})-(\d{2})-(\d{2}) (\d{2})[\u2236:](\d{2})[\u2236:](\d{2}), (.*)\.(txt|srt)$",
     re.IGNORECASE,
@@ -45,19 +49,62 @@ def format_srt_timestamp(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d},{ms:03d}"
 
 
-def find_existing_broadcast_base(
+def find_existing_broadcast_dir(
     streamer_dir: Path,
+    target_dt: datetime,
+    safe_title: str,
+    tolerance_sec: int = 300,
+) -> Optional[Tuple[datetime, Path]]:
+    """Find an existing broadcast subdirectory matching the same start time (±tolerance_sec)."""
+    if not streamer_dir.is_dir():
+        return None
+    best: Optional[Tuple[float, datetime, Path]] = None
+    try:
+        entries = list(streamer_dir.iterdir())
+    except OSError:
+        return None
+
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        m = _BROADCAST_DIR_RE.match(entry.name)
+        if not m:
+            continue
+        if safe_title != "제목없음" and "제목없음" in entry.name:
+            continue
+        try:
+            dir_dt = datetime(
+                int(m.group(1)),
+                int(m.group(2)),
+                int(m.group(3)),
+                int(m.group(4)),
+                int(m.group(5)),
+                int(m.group(6)),
+            )
+        except ValueError:
+            continue
+        diff = abs((dir_dt - target_dt).total_seconds())
+        if diff <= tolerance_sec and (best is None or diff < best[0]):
+            best = (diff, dir_dt, entry)
+
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
+def find_existing_broadcast_base(
+    search_dir: Path,
     target_dt: datetime,
     safe_streamer: str,
     safe_title: str,
     tolerance_sec: int = 300,
 ) -> Optional[Tuple[datetime, Path]]:
-    """Find an existing .txt or .srt stem matching the same broadcast start time."""
-    if not streamer_dir.is_dir():
+    """Find an existing .txt or .srt stem inside search_dir matching the broadcast start time."""
+    if not search_dir.is_dir():
         return None
     best: Optional[Tuple[float, datetime, Path]] = None
     try:
-        entries = os.listdir(streamer_dir)
+        entries = os.listdir(search_dir)
     except OSError:
         return None
 
@@ -83,7 +130,7 @@ def find_existing_broadcast_base(
         diff = abs((file_dt - target_dt).total_seconds())
         if diff <= tolerance_sec:
             stem = Path(fname).stem
-            base_path = streamer_dir / stem
+            base_path = search_dir / stem
             if best is None or diff < best[0]:
                 best = (diff, file_dt, base_path)
 
@@ -130,7 +177,7 @@ def count_existing_lines(txt_path: Path) -> int:
 
 
 class BroadcastScriptWriter:
-    """Writes .txt and/or .srt scripts for one broadcast session."""
+    """Writes .txt, .srt, events.jsonl, and chat.jsonl inside a per-broadcast folder."""
 
     def __init__(
         self,
@@ -143,26 +190,43 @@ class BroadcastScriptWriter:
     ) -> None:
         self._lock = threading.Lock()
         self.output_root = Path(output_root)
-        self.safe_streamer = sanitize_filename_part(streamer_name, "미상_스트리머", max_len=50)
-        self.safe_title = sanitize_filename_part(broadcast_title, "제목없음", max_len=80)
+        self.safe_streamer = sanitize_filename_part(streamer_name, "미상_스트리머", max_len=40)
+        self.safe_title = sanitize_filename_part(broadcast_title, "제목없음", max_len=60)
         self.output_formats: List[str] = normalize_output_formats(list(output_formats))
 
         self.streamer_dir = self.output_root / self.safe_streamer
         self.streamer_dir.mkdir(parents=True, exist_ok=True)
 
-        matched = None
+        matched_dir = None
         if self.safe_streamer != "미상_스트리머":
-            matched = find_existing_broadcast_base(
+            matched_dir = find_existing_broadcast_dir(
                 self.streamer_dir,
                 open_datetime,
-                self.safe_streamer,
                 self.safe_title,
                 tolerance_sec=resume_tolerance_sec,
             )
 
-        if matched is not None:
-            self.open_datetime, self.base_path = matched
+        if matched_dir is not None:
+            self.open_datetime, self.broadcast_dir = matched_dir
             self.resumed = True
+            matched_base = find_existing_broadcast_base(
+                self.broadcast_dir,
+                self.open_datetime,
+                self.safe_streamer,
+                self.safe_title,
+                tolerance_sec=resume_tolerance_sec,
+            )
+            if matched_base is not None:
+                _, self.base_path = matched_base
+            else:
+                dt = self.open_datetime
+                open_dt_part = (
+                    f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d} "
+                    f"{dt.hour:02d}\u2236{dt.minute:02d}\u2236{dt.second:02d}"
+                )
+                self.base_path = self.broadcast_dir / (
+                    f"{open_dt_part}, {self.safe_streamer}, {self.safe_title}"
+                )
         else:
             self.open_datetime = open_datetime
             dt = self.open_datetime
@@ -170,13 +234,20 @@ class BroadcastScriptWriter:
                 f"{dt.year:04d}-{dt.month:02d}-{dt.day:02d} "
                 f"{dt.hour:02d}\u2236{dt.minute:02d}\u2236{dt.second:02d}"
             )
-            self.base_path = self.streamer_dir / (
+            self.broadcast_dir = self.streamer_dir / f"{open_dt_part}, {self.safe_title}"
+            self.broadcast_dir.mkdir(parents=True, exist_ok=True)
+            self.base_path = self.broadcast_dir / (
                 f"{open_dt_part}, {self.safe_streamer}, {self.safe_title}"
             )
             self.resumed = False
 
         self.txt_path: Path = self.base_path.with_suffix(".txt")
         self.srt_path: Path = self.base_path.with_suffix(".srt")
+        self.events_path: Path = self.broadcast_dir / "events.jsonl"
+        self.chat_path: Path = self.broadcast_dir / "chat.jsonl"
+        self.digest_path: Path = self.broadcast_dir / "digest.md"
+        self.prompt_path: Path = self.broadcast_dir / "prompt_timeline.md"
+        self.snapshots_dir: Path = self.broadcast_dir / "snapshots"
 
         self._srt_index, self._last_srt_end_s = (
             parse_last_srt_state(self.srt_path) if self.resumed else (0, 0.0)
@@ -202,6 +273,42 @@ class BroadcastScriptWriter:
         with self._lock:
             self.output_formats = normalize_output_formats(list(output_formats))
 
+    def _append_event_unlocked(
+        self,
+        event_type: str,
+        wall_dt: datetime,
+        payload: Dict[str, Any],
+    ) -> None:
+        elapsed_s = max(0.0, (wall_dt - self.open_datetime).total_seconds())
+        record: Dict[str, Any] = {
+            "type": event_type,
+            "wall_time": wall_dt.strftime("%H:%M:%S"),
+            "wall_iso": wall_dt.isoformat(timespec="seconds"),
+            "elapsed_s": round(elapsed_s, 2),
+            "elapsed_hms": format_hms(elapsed_s),
+        }
+        record.update(payload)
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        with open(self.events_path, mode="a", encoding="utf-8", newline="\n") as f:
+            f.write(line)
+            f.flush()
+
+    def append_event(
+        self,
+        event_type: str,
+        wall_dt: datetime,
+        payload: Dict[str, Any],
+    ) -> None:
+        with self._lock:
+            self._append_event_unlocked(event_type, wall_dt, payload)
+
+    def append_chat_raw(self, record: Dict[str, Any]) -> None:
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        with self._lock:
+            with open(self.chat_path, mode="a", encoding="utf-8", newline="\n") as f:
+                f.write(line)
+                f.flush()
+
     def append_utterance(
         self,
         text: str,
@@ -215,6 +322,7 @@ class BroadcastScriptWriter:
                 "line_count": self.line_count,
                 "txt_path": str(self.txt_path),
                 "srt_path": str(self.srt_path),
+                "events_path": str(self.events_path),
             }
 
         with self._lock:
@@ -246,10 +354,21 @@ class BroadcastScriptWriter:
                     f.write(block)
                     f.flush()
 
+            self._append_event_unlocked(
+                "subtitle",
+                start_wall_dt,
+                {
+                    "text": cleaned,
+                    "end_s": round(raw_end_s, 2),
+                    "duration_s": round(max(0.0, raw_end_s - raw_start_s), 2),
+                },
+            )
+
             self._line_count += 1
             return {
                 "line_count": self._line_count,
                 "srt_index": self._srt_index,
                 "txt_path": str(self.txt_path),
                 "srt_path": str(self.srt_path),
+                "events_path": str(self.events_path),
             }

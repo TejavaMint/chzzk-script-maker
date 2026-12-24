@@ -2,6 +2,7 @@ from chzzk_script_maker.hls_resolver import (
     extract_hls_master_urls,
     parse_master_m3u8,
     select_audio_efficient_variant,
+    select_streams_from_master,
 )
 
 
@@ -27,6 +28,9 @@ def test_select_audio_only_when_present():
 """
     chosen = select_audio_efficient_variant(master, "https://cdn.example/live/master.m3u8")
     assert chosen == "https://cdn.example/live/audio/index.m3u8"
+    streams = select_streams_from_master(master, "https://cdn.example/live/master.m3u8")
+    assert streams.audio_url == "https://cdn.example/live/audio/index.m3u8"
+    assert streams.video_url == "https://cdn.example/live/1080p/index.m3u8"
 
 
 def test_select_lowest_bandwidth_variant_fallback():

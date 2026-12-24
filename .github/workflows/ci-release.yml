@@ -61,7 +61,7 @@ jobs:
       - name: Package Windows distribution ZIP
         shell: pwsh
         run: |
-          $tag = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME } else { 'v0.1.0' }
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME } else { 'v0.2.0' }
           $stage = "staging\chzzk-script-maker"
           $zipName = "chzzk-script-maker-$tag-windows.zip"
           New-Item -ItemType Directory -Force -Path dist, $stage | Out-Null

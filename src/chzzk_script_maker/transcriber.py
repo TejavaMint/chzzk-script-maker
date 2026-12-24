@@ -10,7 +10,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, Optional, Tuple
+from typing import Deque, List, Optional, Tuple
 
 import numpy as np
 
@@ -151,12 +151,14 @@ class ChannelContext:
         custom_prompt: str = "",
         global_prompt: str = "",
         language: str = "ko",
+        tags: Optional[List[str]] = None,
     ) -> None:
         self._lock = threading.RLock()
         self.channel_id = channel_id
         self.streamer_name = streamer_name
         self.broadcast_title = broadcast_title
         self.category = category
+        self.tags: List[str] = [str(t).strip() for t in (tags or []) if str(t).strip()]
         self.custom_prompt = custom_prompt
         self.global_prompt = global_prompt
         self.language = language or "ko"
@@ -173,6 +175,7 @@ class ChannelContext:
         custom_prompt: Optional[str] = None,
         global_prompt: Optional[str] = None,
         language: Optional[str] = None,
+        tags: Optional[List[str]] = None,
     ) -> None:
         with self._lock:
             changed = False
@@ -185,6 +188,11 @@ class ChannelContext:
             if category is not None and category != self.category:
                 self.category = category
                 changed = True
+            if tags is not None:
+                cleaned_tags = [str(t).strip() for t in tags if str(t).strip()]
+                if cleaned_tags != self.tags:
+                    self.tags = cleaned_tags
+                    changed = True
             if custom_prompt is not None and custom_prompt != self.custom_prompt:
                 self.custom_prompt = custom_prompt
                 changed = True
@@ -198,12 +206,14 @@ class ChannelContext:
 
     def get_base_prompt(self) -> str:
         with self._lock:
+            tag_str = " ".join(self.tags[:6])
             parts = [
                 p.strip()
                 for p in (
                     self.streamer_name,
                     self.category,
                     self.broadcast_title,
+                    tag_str,
                     self.custom_prompt,
                     self.global_prompt,
                 )

@@ -52,6 +52,7 @@ def test_writer_creates_txt_and_srt_and_resumes_cue_index(tmp_path: Path):
         output_formats=["txt", "srt"],
     )
     assert w2.resumed is True
+    assert w2.broadcast_dir == w1.broadcast_dir
     assert w2.txt_path == w1.txt_path
     assert w2.srt_path == w1.srt_path
     w2.append_utterance(
@@ -63,3 +64,5 @@ def test_writer_creates_txt_and_srt_and_resumes_cue_index(tmp_path: Path):
     srt_text = w2.srt_path.read_text(encoding="utf-8")
     assert "\n3\n00:00:12,000 --> 00:00:15,000\n재연결 후 문장\n" in srt_text
     assert w2.line_count == 3
+    event_lines = w2.events_path.read_text(encoding="utf-8").strip().splitlines()
+    assert len(event_lines) == 3
